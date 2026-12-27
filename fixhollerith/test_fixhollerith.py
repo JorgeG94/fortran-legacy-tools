@@ -191,5 +191,45 @@ class TestExclamationIsNotAlwaysAComment(unittest.TestCase):
         self.assertEqual(code_part("FORMAT(1H-) &"), "FORMAT(1H-) &")
 
 
+class TestFormatStrings(unittest.TestCase):
+
+    def convert(self, line):
+        new, count = convert_lines([line + "\n"], format_strings=True)
+        return new[0].rstrip("\n"), count
+
+    def test_off_by_default(self):
+        line = "WRITE(6,'(5X,20(1H-))')\n"
+        self.assertEqual(convert_lines([line]), ([line], 0))
+
+    def test_converted(self):
+        self.assertEqual(self.convert("WRITE(6,'(5X,20(1H-))') X"),
+                         ("WRITE(6,'(5X,20(\"-\"))') X", 1))
+
+    def test_double_quoted_format(self):
+        self.assertEqual(self.convert("WRITE(6,\"(1H ,'A',3HB'C)\")"),
+                         ("WRITE(6,\"(' ','A','B''C')\")", 2))
+
+    def test_doubled_quote_counts_once(self):
+        self.assertEqual(self.convert("WRITE(6,'(5HDON''T)')"),
+                         ("WRITE(6,'(\"DON''T\")')", 1))
+
+    def test_continued_format(self):
+        lines = ["WRITE(6,'(5X,8(1H-)/ &\n", "&   5X,\"It is\",8(1H-))') &\n",
+                 "  X\n", "WRITE(6,'(1H-)')\n"]
+        self.assertEqual(convert_lines(lines, format_strings=True),
+                         (["WRITE(6,'(5X,8(\"-\")/ &\n",
+                           "&   5X,\"It is\",8(\"-\"))') &\n",
+                           "  X\n", "WRITE(6,'(\"-\")')\n"], 3))
+
+    def test_continued_descriptor_untouched(self):
+        lines = ["WRITE(6,'(8HAB &\n", "&CDEFGH)')\n"]
+        self.assertEqual(convert_lines(lines, format_strings=True), (lines, 0))
+
+    def test_other_text_untouched(self):
+        for line in ("T = 'EOMCC(2H-1P)'", "T = '(2H-1P) AND (1H)'",
+                     "X = 8H'(1H-)' ", "Y = 1 ! '(1H-)'"):
+            self.assertEqual(self.convert(line), (line, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
