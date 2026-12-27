@@ -235,7 +235,9 @@ def main():
     grand, hit_files, left_behind = 0, 0, 0
     for input_file in args.input_file:
         report = []
-        with open(input_file, errors='replace') as fh:
+        # Latin-1 maps every byte to one character, so any file is written back
+        # unchanged.
+        with open(input_file, encoding='latin-1') as fh:
             new_lines, count = convert_lines(fh, all_statements=args.all_statements,
                                              report=report)
         grand += count
@@ -256,7 +258,7 @@ def main():
             out = args.output
         else:
             out = f"converted_{os.path.basename(input_file)}"
-        with open(out, 'w') as fh:
+        with open(out, 'w', encoding='latin-1') as fh:
             fh.writelines(new_lines)
 
     what = "dry run" if args.dry_run else "applied"
