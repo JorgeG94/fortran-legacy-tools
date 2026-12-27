@@ -219,6 +219,46 @@ E = LI                                                                      !Com
 """
 ]
 
+class Test_LeadingTab(unittest.TestCase):
+
+    def convert(self, text):
+        return "".join(convertToFree(StringIO(text)))
+
+    def test_tab_is_column_7(self):
+        self.assertEqual(self.convert("      A = 1\n\t  info = 0\n"),
+                         "A = 1\n  info = 0\n")
+
+    def test_tab_and_digit_is_continuation(self):
+        self.assertEqual(self.convert("\tA = B +\n\t1  C\n"), "A = B + &\n  C\n")
+
+    def test_tab_after_label(self):
+        self.assertEqual(self.convert(" 10\tCONTINUE\n"), "10 CONTINUE\n")
+
+    def test_later_tab_is_kept(self):
+        self.assertEqual(self.convert("      A =\t1\n"), "A =\t1\n")
+
+
+class Test_DoWhile(unittest.TestCase):
+
+    def convert(self, text):
+        return "".join(convertToFree(StringIO(text)))
+
+    def test_split(self):
+        self.assertEqual(self.convert("      dowhile (a .lt. b)\n"),
+                         "do while (a .lt. b)\n")
+
+    def test_label_and_construct_name(self):
+        self.assertEqual(self.convert(" 10   LOOP: DOWHILE(A)\n"),
+                         "10 LOOP: DO WHILE(A)\n")
+
+    def test_assignment_is_not_a_loop(self):
+        self.assertEqual(self.convert("      DOWHILE = 1\n"), "DOWHILE = 1\n")
+
+    def test_blanks_of_a_continued_string_are_kept(self):
+        free = self.convert("      DOWHILE(A.EQ.'X\n     +Y')\n")
+        self.assertEqual(free, "DO WHILE(A.EQ.'X" + " " * 51 + "&\n&Y')\n")
+
+
 class Test_CompareStr(unittest.TestCase):
 
     def streamComp(self, stream1, stream2):

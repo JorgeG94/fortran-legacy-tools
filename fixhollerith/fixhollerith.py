@@ -26,7 +26,8 @@ still accepted by most compilers, but it is unreadable, it cannot be checked
 (the count and the text can disagree), and it blocks any tooling that needs to
 understand string data.
 
-Scope: FORMAT statements only. Hollerith constants used as data -- in DATA
+Scope: FORMAT statements, and with --format-strings also character literals that
+hold a whole format, such as '(5X,20(1H-))'. Hollerith constants used as data -- in DATA
 statements, actual arguments, or initialisers -- are deliberately left alone.
 Converting those means changing the type of the receiving variable, which is a
 program-wide change and not something a source rewriter can decide.
@@ -36,7 +37,8 @@ What it will not touch:
   * comment lines and inline comments. Text like `!0604HARUTA added` parses as
     a 4-character Hollerith if you are careless, and rewriting it would corrupt
     the comment.
-  * anything inside an existing character literal.
+  * anything inside an existing character literal, unless --format-strings is
+    given and the literal is one balanced pair of parentheses.
   * a descriptor whose payload would run past the end of the line, which
     indicates the parse has gone wrong rather than a real continuation: in
     practice Hollerith payloads are line-local.
@@ -60,9 +62,9 @@ _HOLLERITH = re.compile(r'(?<![A-Za-z0-9_.])(\d+)[Hh]')
 _FORMAT_STMT = re.compile(r'^\s*(?:\d+\s+)?format\s*\(', re.I)
 
 
-def quote(payload):
+def quote(payload, delimiter="'"):
     """Render a Hollerith payload as a Fortran character literal."""
-    return "'" + payload.replace("'", "''") + "'"
+    return delimiter + payload.replace(delimiter, delimiter * 2) + delimiter
 
 
 def code_part(code):
@@ -102,7 +104,7 @@ def code_part(code):
     return code.rstrip()
 
 
-def convert_fragment(code, report=None):
+def convert_fragment(code, report=None, delimiter="'"):
     """Rewrite Hollerith descriptors in one code fragment.
 
     Returns (new_code, count). Character literals and inline comments are
@@ -142,7 +144,7 @@ def convert_fragment(code, report=None):
         if m:
             count = int(m.group(1))
             start = m.end()
-            if count == 0 or start + count > n:
+            if count == 0 or start + count > n or '\n' in code[start:start + count]:
                 # payload would run off the end: not a real descriptor here
                 if count and report is not None:
                     report.append(code[i:].rstrip())
@@ -150,7 +152,7 @@ def convert_fragment(code, report=None):
                 i = m.end()
                 continue
             payload = code[start:start + count]
-            out.append(quote(payload))
+            out.append(quote(payload, delimiter))
             nfix += 1
             i = start + count
             continue
@@ -160,6 +162,72 @@ def convert_fragment(code, report=None):
     return ''.join(out), nfix
 
 
+def convert_format_strings(code):
+    """Rewrite the descriptors inside format strings: '(5X,20(1H-))'.
+
+    A character literal counts as a format if it is one balanced pair of
+    parentheses. The new text gets the quote character that does not delimit the
+    literal, giving '(5X,20("-"))'. `code` may hold several lines, for a literal
+    that is continued. Returns (new_code, count, open), where `open` says that the
+    last literal has no closing quote yet.
+    """
+    out, i, n, total, is_open = [], 0, len(code), 0, False
+    while i < n:
+        ch = code[i]
+        if ch == '!':
+            break
+        m = _HOLLERITH.match(code, i)
+        if m:
+            end = m.end() + int(m.group(1))
+            out.append(code[i:end])
+            i = end
+            continue
+        if ch not in ("'", '"'):
+            out.append(ch)
+            i += 1
+            continue
+        end = i + 1
+        while end < n and not (code[end] == ch and code[end + 1:end + 2] != ch):
+            end += 2 if code[end] == ch else 1
+        if end >= n:                       # continued on the next line
+            is_open = True
+            break
+        text = code[i + 1:end].replace(ch * 2, ch)
+        if is_format_string(text):
+            fixed, count = convert_fragment(text, delimiter="'" if ch == '"' else '"')
+            if count:
+                total += count
+                text = fixed
+        out.append(quote(text, ch))
+        i = end + 1
+    out.append(code[i:])
+    return ''.join(out), total, is_open
+
+
+def is_format_string(text):
+    """True if `text` is one balanced pair of parentheses."""
+    text = text.strip()
+    if not text.startswith('('):
+        return False
+    depth, i, quote_char = 0, 0, None
+    while i < len(text):
+        ch = text[i]
+        if quote_char:
+            quote_char = None if ch == quote_char else quote_char
+        elif ch in ("'", '"'):
+            quote_char = ch
+        elif _HOLLERITH.match(text, i):
+            m = _HOLLERITH.match(text, i)
+            i = m.end() + int(m.group(1))
+            continue
+        elif ch in '()':
+            depth += 1 if ch == '(' else -1
+            if depth == 0:
+                return i == len(text) - 1
+        i += 1
+    return False
+
+
 def is_format_line(line, in_continued_format):
     """True if this line belongs to a FORMAT statement."""
     if _FORMAT_STMT.match(line):
@@ -167,7 +235,8 @@ def is_format_line(line, in_continued_format):
     return in_continued_format
 
 
-def convert_lines(lines, all_statements=False, report=None):
+def convert_lines(lines, all_statements=False, report=None,
+                  format_strings=False):
     """Rewrite an iterable of source lines. Returns (new_lines, count).
 
     `report`, if given, is a list that collects (line_number, text) for every
@@ -175,7 +244,12 @@ def convert_lines(lines, all_statements=False, report=None):
     """
     new_lines, total = [], 0
     in_format = False
-    for lineno, line in enumerate(lines, 1):
+    lines = list(lines)
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        lineno = index
         raw = line.rstrip('\n')
         stripped = raw.lstrip()
 
@@ -192,6 +266,15 @@ def convert_lines(lines, all_statements=False, report=None):
             if skipped:
                 report.extend((lineno, s) for s in skipped)
             new_lines.append(fixed + '\n')
+        elif format_strings:
+            fixed, k, is_open = convert_format_strings(raw)
+            while is_open and raw.rstrip().endswith('&') and index < len(lines):
+                raw += '\n' + lines[index].rstrip('\n')
+                line += lines[index]
+                index += 1
+                fixed, k, is_open = convert_format_strings(raw)
+            total += k
+            new_lines.extend((fixed + '\n' if k else line).splitlines(True))
         else:
             new_lines.append(line)
 
@@ -225,6 +308,9 @@ def main():
                              "Hollerith is data, and replacing it with a "
                              "character literal changes the type of the "
                              "expression.")
+    parser.add_argument("--format-strings", action="store_true",
+                        help="Also convert descriptors inside format strings, "
+                             "such as WRITE(6,'(5X,20(1H-))').")
 
     args = parser.parse_args()
     if args.output and len(args.input_file) > 1:
@@ -235,9 +321,12 @@ def main():
     grand, hit_files, left_behind = 0, 0, 0
     for input_file in args.input_file:
         report = []
-        with open(input_file, errors='replace') as fh:
+        # Latin-1 maps every byte to one character, so any file is written back
+        # unchanged.
+        with open(input_file, encoding='latin-1') as fh:
             new_lines, count = convert_lines(fh, all_statements=args.all_statements,
-                                             report=report)
+                                             report=report,
+                                             format_strings=args.format_strings)
         grand += count
         if count:
             hit_files += 1
@@ -256,7 +345,7 @@ def main():
             out = args.output
         else:
             out = f"converted_{os.path.basename(input_file)}"
-        with open(out, 'w') as fh:
+        with open(out, 'w', encoding='latin-1') as fh:
             fh.writelines(new_lines)
 
     what = "dry run" if args.dry_run else "applied"

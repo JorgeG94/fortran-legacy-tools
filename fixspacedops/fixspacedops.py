@@ -93,19 +93,36 @@ CODE_START = 6      # column 7, zero based
 CODE_END = 72       # last significant column
 
 
-def fix_code(code):
+def fix_code(code, state=None, keep_width=False):
     """Rewrite spaced operators in one code fragment.
 
-    Returns (new_code, number_of_rewrites).
+    `state` says what is still open from the previous line of the statement: a
+    quote character, or the number of characters left in a Hollerith payload.
+    With `keep_width`, the blanks taken out of a token are put back after it.
+
+    Returns (new_code, number_of_rewrites, state_at_the_end).
     """
     out = []
     i, n, quote, nfix = 0, len(code), None, 0
+    if isinstance(state, int):
+        out.append(code[:state])
+        if state >= n:
+            return code, 0, (state - n) or None
+        i = state
+    else:
+        quote = state
+    owed = None
+
+    def rewritten(token, new):
+        return new.ljust(len(token)) if keep_width else new
+
     while i < n:
         ch = code[i]
         if quote is None:
             m = _HOLLERITH.match(code, i)
             if m:                           # Hollerith payload is literal data
                 end = m.end() + int(m.group(1))
+                owed = (end - n) if end > n else None
                 out.append(code[i:end])
                 i = end
                 continue
@@ -122,7 +139,7 @@ def fix_code(code):
                 token = m.group(0)
                 inner = token[1:-1].replace(' ', '').replace('\t', '')
                 if inner.upper() in OPERATORS and inner != token[1:-1]:
-                    out.append('.' + inner + '.')
+                    out.append(rewritten(token, '.' + inner + '.'))
                     nfix += 1
                 else:
                     out.append(token)
@@ -134,7 +151,7 @@ def fix_code(code):
                 token = m.group(0)
                 collapsed = token.replace(' ', '').replace('\t', '')
                 if collapsed != token:
-                    out.append(collapsed)
+                    out.append(rewritten(token, collapsed))
                     nfix += 1
                 else:
                     out.append(token)
@@ -150,21 +167,30 @@ def fix_code(code):
                 else:
                     quote = None
         i += 1
-    return ''.join(out), nfix
+    return ''.join(out), nfix, quote or owed
 
 
 def fix_lines(lines):
     """Rewrite an iterable of source lines. Returns (new_lines, count)."""
-    new_lines, total = [], 0
+    new_lines, total, state = [], 0, None
     for line in lines:
         raw = line.rstrip('\n')
-        if not raw or raw[0] in 'cC*!#':        # comment or preprocessor line
+        if not raw.strip() or raw[0] in 'cC*!#':    # comment or preprocessor line
             new_lines.append(line)
             continue
         head = raw[:CODE_START]
         code = raw[CODE_START:CODE_END]
         tail = raw[CODE_END:]
-        fixed, n = fix_code(code)
+        # A literal left open is completed by the continuation lines, so their
+        # text is data up to the point where it closes.
+        if head[5:6] in ('', ' ', '0'):
+            state = None
+        padded = code.ljust(CODE_END - CODE_START)
+        _, _, after = fix_code(padded, state)
+        # The literal includes the blanks up to column 72, so a line that ends
+        # inside one must keep its columns.
+        fixed, n, _ = fix_code(code, state, keep_width=after is not None)
+        state = after
         if n:
             total += n
             # Removing blanks shortens the code field, which would slide
@@ -203,7 +229,9 @@ def main():
 
     grand = 0
     for input_file in args.input_file:
-        with open(input_file, errors='replace') as infile:
+        # Latin-1 maps every byte to one character, so any file can be read and
+        # is written back unchanged, and columns are counted in bytes.
+        with open(input_file, encoding='latin-1') as infile:
             new_lines, count = fix_lines(infile)
         grand += count
         if count and not args.quiet:
@@ -217,7 +245,7 @@ def main():
             output_file = args.output
         else:
             output_file = f"converted_{os.path.basename(input_file)}"
-        with open(output_file, 'w') as outfile:
+        with open(output_file, 'w', encoding='latin-1') as outfile:
             outfile.writelines(new_lines)
 
     what = "dry run" if args.dry_run else "applied"

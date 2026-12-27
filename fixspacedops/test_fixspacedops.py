@@ -165,5 +165,36 @@ class TestSpacedNumericLiterals(unittest.TestCase):
         self.assertEqual(new[0][72:].rstrip('\n'), "TAIL")
 
 
+class TestContinuedLiterals(unittest.TestCase):
+
+    def test_string_continued_onto_next_line(self):
+        lines = ["      DATA REF/'J. AM. CHEM. SOC., 10\n",
+                 "     *0 3607 1978 . AND. '/\n"]
+        new, n = fix_lines(lines)
+        self.assertEqual(n, 0)
+        self.assertEqual(new, lines)
+
+    def test_code_after_continued_string_still_fixed(self):
+        new, n = fix_lines(["      IF(A.EQ.'X\n", "C COMMENT\n",
+                            "     * 1 2' . AND. B) RETURN\n"])
+        self.assertEqual(n, 1)
+        self.assertEqual(new[2], "     * 1 2' .AND. B) RETURN\n")
+
+    def test_hollerith_continued_onto_next_line(self):
+        lines = ["      WRITE(6,*) 'A'".ljust(66) + ",8HAB\n",
+                 "     *1 2 3 4\n"]
+        self.assertEqual(fix_lines(lines), (lines, 0))
+
+    def test_columns_kept_before_open_string(self):
+        # The string holds the blanks up to column 72, so it must not move.
+        new, n = fix_lines(["      IF(L . AND. A.EQ.'X\n", "     *Y') RETURN\n"])
+        self.assertEqual(n, 1)
+        self.assertEqual(new[0], "      IF(L .AND.  A.EQ.'X\n")
+
+    def test_state_ends_with_the_statement(self):
+        new, n = fix_lines(["      WRITE(6,*) 'UNCLOSED\n", "      L = A . OR. B\n"])
+        self.assertEqual(n, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
