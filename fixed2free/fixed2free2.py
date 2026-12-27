@@ -138,6 +138,27 @@ def scan_quotes(code, state=None):
         i += 1
     return state
 
+# "DOWHILE" as one word, optionally after a construct name. Fixed form accepts
+# it, but it is the one compound keyword that needs its blank in free form.
+_DOWHILE = re.compile(r'(\s*(?:[A-Za-z]\w*\s*:\s*)?do)(while\s*\()', re.IGNORECASE)
+
+
+def expand_leading_tab(line):
+    """Replace a tab in the label field by the blanks it stands for.
+
+    Compilers accept a tab in columns 1-6 as a jump to column 7, or to column 6
+    if a digit from 1 to 9 follows, which marks a continuation line. Without
+    this the characters after the tab are taken for the label field and the
+    continuation column.
+    """
+    tab = line.find('\t', 0, 6)
+    if tab < 0 or line[0] in 'cC*!#' or line[:tab].strip(' 0123456789'):
+        return line
+    rest = line[tab + 1:]
+    width = 5 if rest[:1] in tuple('123456789') else 6
+    return line[:tab].ljust(width) + rest
+
+
 class FortranLine:
     def __init__(self, line, state=None):
         self.line = line
@@ -306,6 +327,14 @@ class FortranLine:
         else:
             self.line_conv = self.code
 
+        if self.is_regular and not self.isContinuation:
+            start = self.prefix_len
+            match = _DOWHILE.match(self.line_conv, start)
+            if match:
+                self.line_conv = (self.line_conv[:match.end(1)] + ' '
+                                  + self.line_conv[match.end(1):])
+                self.prefix_len += 1
+
         if self.excess_line != '':
             if self.excess_line.lstrip().startswith("!"):
                 marker = ""
@@ -348,7 +377,7 @@ def convertToFree(stream):
     state = None
 
     for line in stream:
-        convline = FortranLine(line, state)
+        convline = FortranLine(expand_leading_tab(line), state)
 
         # A continuation line whose code field is blank, or is entirely an
         # inline comment, contributes nothing to the statement. Demote it to a
@@ -413,14 +442,16 @@ def main():
         else:
             output_file = f"converted_{os.path.basename(base_name)}{suffix}"
 
-    with open(input_file, 'r') as infile:
+    # Latin-1 maps every byte to one character, so any file can be read and is
+    # written back unchanged, and columns are counted in bytes, as compilers do.
+    with open(input_file, 'r', encoding='latin-1') as infile:
         converted_lines = list(convertToFree(infile))
 
     if args.inplace:
-        with open(input_file, 'w') as outfile:
+        with open(input_file, 'w', encoding='latin-1') as outfile:
             outfile.writelines(converted_lines)
     else:
-        with open(output_file, 'w') as outfile:
+        with open(output_file, 'w', encoding='latin-1') as outfile:
             outfile.writelines(converted_lines)
 
     print(f"Conversion completed. Output written to {output_file if not args.inplace else input_file}.")
